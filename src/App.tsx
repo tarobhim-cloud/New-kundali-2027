@@ -1,10 +1,21 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Moon, Sun, Globe, ArrowLeft } from 'lucide-react';
+import { Moon, Sun, Globe, ArrowLeft, LogIn, LogOut, User as UserIcon, Lock, UserPlus, Loader2 } from 'lucide-react';
+import type { User } from '@supabase/supabase-js';
 import { type Lang } from './lib/astroData';
 import { computeKundli, localToUtcDate, type BirthInput } from './lib/astroEngine';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import {
+  deleteKundliProfile,
+  fetchKundliProfiles,
+  fetchUserProfile,
+  saveKundliProfile,
+  syncUserProfile,
+  type UserProfileRecord,
+} from './lib/supabaseDb';
 import { CelestialBackground } from './components/CelestialBackground';
 import { VarshphalHome } from './components/VarshphalHome';
 import { VarshphalView } from './components/VarshphalView';
+import { AuthModal, type AuthMode } from './components/AuthModal';
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -22,8 +33,82 @@ export default function App() {
     readJson<string>('osug_style', 'north') === 'south' ? 'south' : 'north'
   );
   const FIXED_YEAR = 2027;
-  const [profiles, setProfiles] = useState<BirthInput[]>(() => readJson<BirthInput[]>('osug_profiles', []));
+  const [profiles, setProfiles] = useState<BirthInput[]>([]);
   const [activePerson, setActivePerson] = useState<BirthInput | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+    let active = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      setUser(data.session?.user ?? null);
+      setAuthLoading(false);
+    }).catch(() => {
+      if (active) setAuthLoading(false);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      setAuthLoading(false);
+      if (!nextUser) {
+        setUserProfile(null);
+        setProfiles([]);
+        setActivePerson(null);
+      }
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthMode('recovery');
+        setAuthModalOpen(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Load user's profile (name/mobile) and saved Kundli/Varshphal clients from Supabase
+  useEffect(() => {
+    if (!user || !supabase) return;
+    let active = true;
+
+    (async () => {
+      await syncUserProfile(user);
+      const prof = await fetchUserProfile(user);
+      if (active) setUserProfile(prof);
+
+      const saved = await fetchKundliProfiles(user.id);
+      if (active && !saved.error) {
+        setProfiles(saved.profiles);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setUser(null);
+    setUserProfile(null);
+    setProfiles([]);
+    setActivePerson(null);
+    setSyncNotice(null);
+  };
 
   const chart = useMemo(() => {
     if (!activePerson) return null;
@@ -38,11 +123,10 @@ export default function App() {
       localStorage.setItem('osug_theme_v2_dark', JSON.stringify(dark));
       localStorage.setItem('osug_lang', JSON.stringify(lang));
       localStorage.setItem('osug_style', JSON.stringify(chartStyle));
-      localStorage.setItem('osug_profiles', JSON.stringify(profiles));
     } catch {
       // ignore storage errors
     }
-  }, [dark, lang, chartStyle, profiles]);
+  }, [dark, lang, chartStyle]);
 
   // Block Print (Ctrl/Cmd+P) & Save (Ctrl/Cmd+S) so reports are strictly view-only
   useEffect(() => {
@@ -56,18 +140,36 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  const handleGenerate = (next: BirthInput) => {
+  const handleGenerate = async (next: BirthInput) => {
+    if (!user) {
+      setAuthMode('login');
+      setAuthModalOpen(true);
+      return;
+    }
+
     setProfiles((prev) => {
       const exists = prev.some((p) => p.id === next.id);
-      return exists ? prev.map((p) => (p.id === next.id ? next : p)) : [next, ...prev.slice(0, 14)];
+      return exists ? prev.map((p) => (p.id === next.id ? next : p)) : [next, ...prev.slice(0, 49)];
     });
     setActivePerson(next);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    const { ok } = await saveKundliProfile(user.id, next);
+    setSyncNotice(
+      ok
+        ? null
+        : lang === 'hi'
+        ? 'रिपोर्ट खुल गई है, पर क्लाइंट डेटा अभी सेव नहीं हो सका।'
+        : 'Report opened, but client record could not be saved right now.'
+    );
   };
 
-  const handleDeleteProfile = (id: string) => {
+  const handleDeleteProfile = async (id: string) => {
     setProfiles((prev) => prev.filter((p) => p.id !== id));
     if (activePerson?.id === id) setActivePerson(null);
+    if (user) {
+      await deleteKundliProfile(user.id, id);
+    }
   };
 
   const t = (en: string, hi: string) => (lang === 'hi' ? hi : en);
@@ -94,6 +196,39 @@ export default function App() {
             </button>
 
             <div className="flex items-center gap-2 shrink-0">
+              {user ? (
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="hidden sm:inline-flex items-center gap-1.5 max-w-[190px] truncate rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink)]"
+                    title={user.email ?? undefined}
+                  >
+                    <UserIcon className="h-3.5 w-3.5 shrink-0 text-[var(--gold)]" />
+                    <span className="truncate">{userProfile?.fullName || user.email}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
+                    aria-label={t('Sign out', 'लॉग आउट')}
+                  >
+                    <LogOut className="h-3.5 w-3.5 text-[var(--muted)]" />
+                    <span className="hidden sm:inline">{t('Logout', 'लॉग आउट')}</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--gold)]/50 bg-[var(--brand)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-95 transition-opacity cursor-pointer"
+                  aria-label={t('Sign in', 'लॉग इन')}
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  {t('Login', 'लॉग इन')}
+                </button>
+              )}
               <button
                 onClick={() => setLang(lang === 'hi' ? 'en' : 'hi')}
                 className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
@@ -114,19 +249,78 @@ export default function App() {
         </header>
 
         <main className="relative z-10 mx-auto max-w-[1200px] px-4 sm:px-6 py-6 sm:py-8">
-          {!activePerson || !chart ? (
-            <VarshphalHome
-              lang={lang}
-              chartStyle={chartStyle}
-              setChartStyle={setChartStyle}
-              savedProfiles={profiles}
-              onGenerate={handleGenerate}
-              onSelectSaved={(p) => {
-                setActivePerson(p);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              onDeleteSaved={handleDeleteProfile}
-            />
+          {authLoading ? (
+            <div className="mx-auto mt-16 flex max-w-md flex-col items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-10 text-center shadow-2xl backdrop-blur-md">
+              <Loader2 className="h-7 w-7 animate-spin text-[var(--gold)]" />
+              <p className="m-0 mt-3 text-[14px] text-[var(--muted)]">
+                {t('Checking your session...', 'आपका लॉग इन सेशन जाँचा जा रहा है...')}
+              </p>
+            </div>
+          ) : !user ? (
+            <section className="mx-auto mt-6 max-w-xl text-center">
+              <h1 className="m-0 font-display text-[34px] sm:text-[42px] font-bold tracking-tight text-[var(--ink)]">
+                {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}
+              </h1>
+              <div className="mt-6 rounded-2xl border border-[var(--gold)]/35 bg-[var(--surface)] p-7 sm:p-9 shadow-2xl backdrop-blur-md">
+                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--gold)]/40 bg-[var(--gold-soft)]">
+                  <Lock className="h-6 w-6 text-[var(--gold-ink)]" />
+                </div>
+                <h2 className="m-0 font-display text-[22px] font-bold text-[var(--ink)]">
+                  {t('Login Required to Continue', 'फॉर्म खोलने के लिए लॉग इन आवश्यक है')}
+                </h2>
+                <p className="m-0 mt-2.5 text-[14px] leading-relaxed text-[var(--muted)]">
+                  {t(
+                    'Please sign in or create an account to access the 2027 Varshphal & Kundli form and securely save your client records.',
+                    '2027 वर्ष फल एवं कुंडली फॉर्म का उपयोग करने और अपना क्लाइंट डेटा सुरक्षित रूप से सेव करने के लिए कृपया लॉग इन या नया खाता बनाएँ।'
+                  )}
+                </p>
+
+                <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('login');
+                      setAuthModalOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand)] px-6 py-3 text-[14px] font-bold text-white shadow-lg hover:opacity-95 transition-opacity cursor-pointer"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    {t('Sign In', 'लॉग इन करें')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signup');
+                      setAuthModalOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--gold)]/50 bg-[var(--panel)] px-6 py-3 text-[14px] font-bold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
+                  >
+                    <UserPlus className="h-4 w-4 text-[var(--gold)]" />
+                    {t('Create Account', 'नया खाता बनाएँ')}
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : !activePerson || !chart ? (
+            <>
+              {syncNotice && (
+                <div className="mb-4 rounded-xl border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-4 py-2.5 text-[12.5px] text-[var(--ink)]">
+                  {syncNotice}
+                </div>
+              )}
+              <VarshphalHome
+                lang={lang}
+                chartStyle={chartStyle}
+                setChartStyle={setChartStyle}
+                savedProfiles={profiles}
+                onGenerate={handleGenerate}
+                onSelectSaved={(p) => {
+                  setActivePerson(p);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onDeleteSaved={handleDeleteProfile}
+              />
+            </>
           ) : (
             <div
               className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-8 shadow-2xl backdrop-blur-md select-none"
@@ -164,6 +358,13 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authMode}
+        lang={lang}
+        onClose={() => setAuthModalOpen(false)}
+      />
     </>
   );
 }
