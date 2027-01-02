@@ -15,7 +15,7 @@ import {
 import { CelestialBackground } from './components/CelestialBackground';
 import { VarshphalHome } from './components/VarshphalHome';
 import { VarshphalView } from './components/VarshphalView';
-import { AuthModal, type AuthMode } from './components/AuthModal';
+import { AuthModal, type AuthMode, type AuthSessionPayload } from './components/AuthModal';
 import {
   PolicyPages,
   CONTACT_EMAIL,
@@ -52,6 +52,7 @@ export default function App() {
   const [activePerson, setActivePerson] = useState<BirthInput | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
+  const [serverToken, setServerToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
@@ -115,7 +116,7 @@ export default function App() {
 
   // Load user's profile (name/mobile) and saved Kundli/Varshphal clients from Supabase
   useEffect(() => {
-    if (!user || !supabase) return;
+    if (!user || !supabase || serverToken) return;
     let active = true;
 
     (async () => {
@@ -132,13 +133,48 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, serverToken]);
+
+  const activeUserId = user?.id ?? userProfile?.id ?? null;
+  const activeUserEmail = user?.email ?? userProfile?.email ?? null;
+  const isAuthenticated = Boolean(activeUserId);
+
+  const handleAuthSuccess = async (session: AuthSessionPayload) => {
+    setUserProfile({
+      id: session.user.id,
+      email: session.user.email,
+      fullName: session.user.fullName,
+      mobileNumber: session.user.mobileNumber,
+    });
+    if (session.source === 'server' && session.accessToken) {
+      setServerToken(session.accessToken);
+      try {
+        const res = await fetch('/api/profiles', {
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { profiles?: BirthInput[] };
+          if (Array.isArray(data.profiles)) setProfiles(data.profiles);
+        }
+      } catch {
+        // ignore load error
+      }
+    }
+  };
 
   const handleSignOut = async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
+    if (serverToken) {
+      await fetch('/api/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${serverToken}` },
+      }).catch(() => undefined);
+    }
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
     setUser(null);
     setUserProfile(null);
+    setServerToken(null);
     setProfiles([]);
     setActivePerson(null);
     setSyncNotice(null);
@@ -175,7 +211,7 @@ export default function App() {
   }, []);
 
   const handleGenerate = async (next: BirthInput) => {
-    if (!user) {
+    if (!activeUserId) {
       setAuthMode('login');
       setAuthModalOpen(true);
       return;
@@ -188,7 +224,26 @@ export default function App() {
     setActivePerson(next);
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    const { ok } = await saveKundliProfile(user.id, next);
+    let ok = false;
+    if (serverToken) {
+      try {
+        const res = await fetch('/api/profiles', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${serverToken}`,
+          },
+          body: JSON.stringify(next),
+        });
+        ok = res.ok;
+      } catch {
+        ok = false;
+      }
+    } else if (user) {
+      const result = await saveKundliProfile(user.id, next);
+      ok = result.ok;
+    }
+
     setSyncNotice(
       ok
         ? null
@@ -201,7 +256,12 @@ export default function App() {
   const handleDeleteProfile = async (id: string) => {
     setProfiles((prev) => prev.filter((p) => p.id !== id));
     if (activePerson?.id === id) setActivePerson(null);
-    if (user) {
+    if (serverToken) {
+      await fetch(`/api/profiles/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${serverToken}` },
+      }).catch(() => undefined);
+    } else if (user) {
       await deleteKundliProfile(user.id, id);
     }
   };
@@ -233,14 +293,14 @@ export default function App() {
             </button>
 
             <div className="flex items-center gap-2 shrink-0">
-              {user ? (
+              {isAuthenticated ? (
                 <div className="flex items-center gap-1.5">
                   <span
                     className="hidden sm:inline-flex items-center gap-1.5 max-w-[190px] truncate rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink)]"
-                    title={user.email ?? undefined}
+                    title={activeUserEmail ?? undefined}
                   >
                     <UserIcon className="h-3.5 w-3.5 shrink-0 text-[var(--gold)]" />
-                    <span className="truncate">{userProfile?.fullName || user.email}</span>
+                    <span className="truncate">{userProfile?.fullName || activeUserEmail}</span>
                   </span>
                   <button
                     type="button"
@@ -300,7 +360,7 @@ export default function App() {
                 {t('Checking your session...', 'आपका लॉग इन सेशन जाँचा जा रहा है...')}
               </p>
             </div>
-          ) : !user ? (
+          ) : !isAuthenticated ? (
             <section className="mx-auto mt-6 max-w-xl text-center">
               <h1 className="m-0 font-display text-[34px] sm:text-[42px] font-bold tracking-tight text-[var(--ink)]">
                 {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}
@@ -464,6 +524,7 @@ export default function App() {
         initialMode={authMode}
         lang={lang}
         onClose={() => setAuthModalOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
       />
     </>
   );

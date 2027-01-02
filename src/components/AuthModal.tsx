@@ -6,19 +6,30 @@ import { isValidMobile, normalizeMobile, syncUserProfile } from '../lib/supabase
 
 export type AuthMode = 'login' | 'signup' | 'forgot' | 'recovery';
 
+export interface AuthSessionPayload {
+  user: {
+    id: string;
+    email: string;
+    fullName: string;
+    mobileNumber: string;
+  };
+  accessToken: string | null;
+  source: 'server' | 'client';
+}
+
 interface AuthModalProps {
   open: boolean;
   initialMode?: AuthMode;
   lang: Lang;
   onClose: () => void;
-  onSuccess?: () => void;
+  onAuthSuccess?: (session: AuthSessionPayload) => void;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function mapAuthError(message: string, lang: Lang): string {
   const m = message.toLowerCase();
-  if (m.includes('invalid login credentials') || m.includes('invalid credentials')) {
+  if (m.includes('invalid login credentials') || m.includes('invalid_credentials')) {
     return lang === 'hi'
       ? 'ईमेल या पासवर्ड गलत है। कृपया दोबारा जाँचें।'
       : 'Incorrect email or password. Please try again.';
@@ -28,15 +39,30 @@ function mapAuthError(message: string, lang: Lang): string {
       ? 'कृपया पहले अपने ईमेल पर भेजे गए लिंक से खाता सत्यापित करें।'
       : 'Please verify your email address using the link sent to your inbox.';
   }
-  if (m.includes('already registered') || m.includes('already been registered')) {
+  if (m.includes('already registered') || m.includes('already_registered')) {
     return lang === 'hi'
       ? 'यह ईमेल पहले से पंजीकृत है। कृपया लॉग इन करें।'
       : 'This email is already registered. Please sign in instead.';
   }
-  if (m.includes('rate limit') || m.includes('too many requests')) {
+  if (m.includes('rate limit') || m.includes('rate_limited') || m.includes('too many requests')) {
     return lang === 'hi'
       ? 'बहुत अधिक प्रयास हुए हैं। कृपया कुछ देर बाद फिर कोशिश करें।'
       : 'Too many attempts. Please wait a moment and try again.';
+  }
+  if (m.includes('invalid_mobile')) {
+    return lang === 'hi'
+      ? 'कृपया सही मोबाइल नंबर दर्ज करें (10–15 अंक)।'
+      : 'Please enter a valid mobile number (10–15 digits).';
+  }
+  if (m.includes('invalid_name')) {
+    return lang === 'hi'
+      ? 'कृपया अपना पूरा नाम दर्ज करें।'
+      : 'Please enter your full name.';
+  }
+  if (m.includes('service_unavailable')) {
+    return lang === 'hi'
+      ? 'लॉग इन सेवा अभी उपलब्ध नहीं है। कृपया कुछ देर बाद पुनः प्रयास करें।'
+      : 'Sign-in service is temporarily unavailable. Please try again shortly.';
   }
   if (m.includes('password') && m.includes('6')) {
     return lang === 'hi'
@@ -53,7 +79,7 @@ export function AuthModal({
   initialMode = 'login',
   lang,
   onClose,
-  onSuccess,
+  onAuthSuccess,
 }: AuthModalProps) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [fullName, setFullName] = useState('');
@@ -103,16 +129,6 @@ export function AuthModal({
     setError(null);
     setNotice(null);
 
-    if (!isSupabaseConfigured || !supabase) {
-      setError(
-        t(
-          'Sign-in service is temporarily unavailable. Please try again shortly.',
-          'लॉग इन सेवा अभी उपलब्ध नहीं है। कृपया कुछ देर बाद पुनः प्रयास करें।'
-        )
-      );
-      return;
-    }
-
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = fullName.trim();
     const cleanMobile = normalizeMobile(mobileNumber);
@@ -153,56 +169,160 @@ export function AuthModal({
 
     setLoading(true);
     try {
-      if (mode === 'login') {
-        const { error: signInErr } = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password,
-        });
-        if (signInErr) {
-          setError(mapAuthError(signInErr.message, lang));
-          return;
-        }
-        setPassword('');
-        onSuccess?.();
-        onClose();
-      } else if (mode === 'signup') {
-        const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: {
-            emailRedirectTo: window.location.origin,
-            data: {
-              full_name: cleanName.slice(0, 100),
-              mobile_number: cleanMobile,
-            },
-          },
-        });
-        if (signUpErr) {
-          setError(mapAuthError(signUpErr.message, lang));
-          return;
-        }
-        setPassword('');
-        setConfirmPassword('');
-        if (data.session && data.user) {
-          await syncUserProfile(data.user, {
+      if (mode === 'signup') {
+        // Primary path: server-side POST /api/register (saves to Supabase Auth + public."User" securely)
+        const res = await fetch('/api/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
             fullName: cleanName,
             mobileNumber: cleanMobile,
+            email: cleanEmail,
+            password,
+          }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          accessToken?: string | null;
+          user?: { id: string; email: string; fullName: string; mobileNumber: string };
+        };
+
+        if (res.ok && payload.ok && payload.user) {
+          setPassword('');
+          setConfirmPassword('');
+          setFullName('');
+          setMobileNumber('');
+          onAuthSuccess?.({
+            user: payload.user,
+            accessToken: payload.accessToken ?? null,
+            source: 'server',
           });
-          setFullName('');
-          setMobileNumber('');
-          onSuccess?.();
           onClose();
-        } else {
+          return;
+        }
+
+        // If backend env key isn't set and client anon key is configured, fall back cleanly
+        if (res.status === 503 && isSupabaseConfigured && supabase) {
+          const { data, error: signUpErr } = await supabase.auth.signUp({
+            email: cleanEmail,
+            password,
+            options: {
+              emailRedirectTo: window.location.origin,
+              data: {
+                full_name: cleanName.slice(0, 100),
+                mobile_number: cleanMobile,
+              },
+            },
+          });
+          if (signUpErr) {
+            setError(mapAuthError(signUpErr.message, lang));
+            return;
+          }
+          setPassword('');
+          setConfirmPassword('');
           setFullName('');
           setMobileNumber('');
-          setNotice(
-            t(
-              'Account created. Please check your email inbox to confirm your account before signing in.',
-              'खाता बन गया है। लॉग इन करने से पहले कृपया अपने ईमेल में भेजे गए लिंक से पुष्टि करें।'
-            )
-          );
+          if (data.session && data.user) {
+            await syncUserProfile(data.user, {
+              fullName: cleanName,
+              mobileNumber: cleanMobile,
+            });
+            onAuthSuccess?.({
+              user: {
+                id: data.user.id,
+                email: data.user.email ?? cleanEmail,
+                fullName: cleanName,
+                mobileNumber: cleanMobile,
+              },
+              accessToken: data.session.access_token,
+              source: 'client',
+            });
+            onClose();
+          } else {
+            setNotice(
+              t(
+                'Account created. Please check your email inbox to confirm your account before signing in.',
+                'खाता बन गया है। लॉग इन करने से पहले कृपया अपने ईमेल में भेजे गए लिंक से पुष्टि करें।'
+              )
+            );
+          }
+          return;
         }
-      } else if (mode === 'forgot') {
+
+        setError(mapAuthError(payload.error || 'registration_failed', lang));
+        return;
+      }
+
+      if (mode === 'login') {
+        // Primary path: server-side POST /api/login (keeps secret keys strictly on the server)
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          accessToken?: string;
+          user?: { id: string; email: string; fullName: string; mobileNumber: string };
+        };
+
+        if (res.ok && payload.ok && payload.user && payload.accessToken) {
+          setPassword('');
+          onAuthSuccess?.({
+            user: payload.user,
+            accessToken: payload.accessToken,
+            source: 'server',
+          });
+          onClose();
+          return;
+        }
+
+        if (res.status === 503 && isSupabaseConfigured && supabase) {
+          const { data, error: signInErr } = await supabase.auth.signInWithPassword({
+            email: cleanEmail,
+            password,
+          });
+          if (signInErr) {
+            setError(mapAuthError(signInErr.message, lang));
+            return;
+          }
+          setPassword('');
+          if (data.user) {
+            const meta = (data.user.user_metadata ?? {}) as Record<string, unknown>;
+            onAuthSuccess?.({
+              user: {
+                id: data.user.id,
+                email: data.user.email ?? cleanEmail,
+                fullName: typeof meta.full_name === 'string' ? meta.full_name : '',
+                mobileNumber: typeof meta.mobile_number === 'string' ? meta.mobile_number : '',
+              },
+              accessToken: data.session?.access_token ?? null,
+              source: 'client',
+            });
+          }
+          onClose();
+          return;
+        }
+
+        setError(mapAuthError(payload.error || 'invalid_credentials', lang));
+        return;
+      }
+
+      if (!isSupabaseConfigured || !supabase) {
+        setError(
+          t(
+            'Password reset is temporarily unavailable. Please contact support.',
+            'पासवर्ड रीसेट सेवा अभी उपलब्ध नहीं है। कृपया सहायता टीम से संपर्क करें।'
+          )
+        );
+        return;
+      }
+
+      if (mode === 'forgot') {
         const { error: resetErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
           redirectTo: window.location.origin,
         });
@@ -227,7 +347,6 @@ export function AuthModal({
         setNotice(
           t('Your password has been updated successfully.', 'आपका पासवर्ड सफलतापूर्वक बदल दिया गया है।')
         );
-        onSuccess?.();
         setTimeout(() => onClose(), 900);
       }
     } catch {
@@ -255,7 +374,7 @@ export function AuthModal({
     mode === 'login'
       ? t('Access your account with email & password', 'ईमेल और पासवर्ड से अपने खाते में प्रवेश करें')
       : mode === 'signup'
-      ? t('Register with your email address', 'अपने ईमेल पते से नया खाता बनाएँ')
+      ? t('Register with your name, mobile & email', 'नाम, मोबाइल नंबर और ईमेल से नया खाता बनाएँ')
       : mode === 'forgot'
       ? t('We will send a reset link to your email', 'हम आपके ईमेल पर रीसेट लिंक भेजेंगे')
       : t('Choose a strong new password', 'एक मज़बूत नया पासवर्ड चुनें');

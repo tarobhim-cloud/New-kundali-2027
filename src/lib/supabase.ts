@@ -15,11 +15,16 @@ function sanitizeSupabaseUrl(raw: string | undefined): string {
 
 export const supabaseUrl = sanitizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
 
-const rawAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+const rawAnonKey = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY ??
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ??
+  ''
+).trim();
 const isPlaceholder =
   !rawAnonKey ||
   rawAnonKey === 'YOUR_SUPABASE_ANON_KEY' ||
-  rawAnonKey === 'MY_SUPABASE_ANON_KEY';
+  rawAnonKey === 'MY_SUPABASE_ANON_KEY' ||
+  rawAnonKey === 'YOUR_SUPABASE_PUBLISHABLE_KEY';
 
 // Only the public browser anon/publishable key belongs in VITE_SUPABASE_ANON_KEY.
 // Never place the service_role secret key in frontend code or VITE_* variables.
