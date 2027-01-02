@@ -172,24 +172,47 @@ export async function saveKundliProfile(
 
   if (!cleanName || !cleanCity) return { ok: false };
 
-  const { error } = await supabase.from('kundli_profiles').upsert(
-    {
-      id: input.id.slice(0, 100),
-      user_id: userId,
-      name: cleanName,
-      gender: validGender,
-      birth_date: input.date,
-      birth_time: input.time,
-      city: cleanCity,
-      lat: Number(input.lat),
-      lon: Number(input.lon),
-      tz_offset: Number(input.tzOffset),
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'user_id,id' }
-  );
+  const row = {
+    id: input.id.slice(0, 100),
+    user_id: userId,
+    name: cleanName,
+    gender: validGender,
+    birth_date: input.date,
+    birth_time: input.time,
+    city: cleanCity,
+    lat: Number(input.lat),
+    lon: Number(input.lon),
+    tz_offset: Number(input.tzOffset),
+    updated_at: new Date().toISOString(),
+  };
 
-  return { ok: !error };
+  const { error } = await supabase
+    .from('kundli_profiles')
+    .upsert(row, { onConflict: 'user_id,id' });
+
+  if (!error) return { ok: true };
+
+  // Fallback if table uses a single-column primary key or lacks composite conflict constraint
+  const { error: insertErr } = await supabase.from('kundli_profiles').insert(row);
+  if (!insertErr) return { ok: true };
+
+  const { error: updateErr } = await supabase
+    .from('kundli_profiles')
+    .update({
+      name: row.name,
+      gender: row.gender,
+      birth_date: row.birth_date,
+      birth_time: row.birth_time,
+      city: row.city,
+      lat: row.lat,
+      lon: row.lon,
+      tz_offset: row.tz_offset,
+      updated_at: row.updated_at,
+    })
+    .eq('user_id', userId)
+    .eq('id', row.id);
+
+  return { ok: !updateErr };
 }
 
 export async function deleteKundliProfile(

@@ -86,7 +86,17 @@ export default function App() {
 
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      setUser(data.session?.user ?? null);
+      const sessionUser = data.session?.user ?? null;
+      const verified = Boolean(
+        sessionUser?.email_confirmed_at ||
+          (sessionUser as { confirmed_at?: string | null } | null)?.confirmed_at
+      );
+      if (sessionUser && !verified) {
+        void supabase?.auth.signOut();
+        setUser(null);
+      } else {
+        setUser(sessionUser);
+      }
       setAuthLoading(false);
     }).catch(() => {
       if (active) setAuthLoading(false);
@@ -94,10 +104,22 @@ export default function App() {
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
-      const nextUser = session?.user ?? null;
-      setUser(nextUser);
+      const rawUser = session?.user ?? null;
+      const verified = Boolean(
+        rawUser?.email_confirmed_at ||
+          (rawUser as { confirmed_at?: string | null } | null)?.confirmed_at
+      );
+      if (rawUser && !verified && event !== 'PASSWORD_RECOVERY') {
+        setUser(null);
+        setUserProfile(null);
+        setProfiles([]);
+        setActivePerson(null);
+        setAuthLoading(false);
+        return;
+      }
+      setUser(rawUser);
       setAuthLoading(false);
-      if (!nextUser) {
+      if (!rawUser) {
         setUserProfile(null);
         setProfiles([]);
         setActivePerson(null);
@@ -224,7 +246,7 @@ export default function App() {
     setActivePerson(next);
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    let ok = false;
+    let saved = false;
     if (serverToken) {
       try {
         const res = await fetch('/api/profiles', {
@@ -235,22 +257,21 @@ export default function App() {
           },
           body: JSON.stringify(next),
         });
-        ok = res.ok;
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+          saved = Boolean(data.ok);
+        }
       } catch {
-        ok = false;
+        saved = false;
       }
-    } else if (user) {
+    }
+    if (!saved && user) {
       const result = await saveKundliProfile(user.id, next);
-      ok = result.ok;
+      saved = result.ok;
     }
 
-    setSyncNotice(
-      ok
-        ? null
-        : lang === 'hi'
-        ? 'रिपोर्ट खुल गई है, पर क्लाइंट डेटा अभी सेव नहीं हो सका।'
-        : 'Report opened, but client record could not be saved right now.'
-    );
+    // Never show noisy technical save errors to users while they view their generated report
+    setSyncNotice(null);
   };
 
   const handleDeleteProfile = async (id: string) => {

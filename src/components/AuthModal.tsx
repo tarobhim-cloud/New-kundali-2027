@@ -36,8 +36,8 @@ function mapAuthError(message: string, lang: Lang): string {
   }
   if (m.includes('email not confirmed') || m.includes('email_not_confirmed')) {
     return lang === 'hi'
-      ? 'कृपया पहले अपने ईमेल पर भेजे गए लिंक से खाता सत्यापित करें।'
-      : 'Please verify your email address using the link sent to your inbox.';
+      ? 'आपका ईमेल अभी वेरिफाई नहीं हुआ है। कृपया अपने ईमेल इनबॉक्स में भेजे गए लिंक से वेरिफिकेशन पूरा करें, फिर लॉग इन करें।'
+      : 'Your email is not verified yet. Please complete email verification using the link sent to your inbox, then sign in.';
   }
   if (m.includes('already registered') || m.includes('already_registered')) {
     return lang === 'hi'
@@ -298,6 +298,16 @@ export function AuthModal({
           });
           if (signInErr) {
             setError(mapAuthError(signInErr.message, lang));
+            return;
+          }
+          const isEmailVerified = Boolean(
+            data.user?.email_confirmed_at ||
+              (data.user as { confirmed_at?: string | null } | null)?.confirmed_at
+          );
+          if (!data.user || !isEmailVerified) {
+            await supabase.auth.signOut().catch(() => undefined);
+            setPassword('');
+            setError(mapAuthError('email_not_confirmed', lang));
             return;
           }
           setPassword('');

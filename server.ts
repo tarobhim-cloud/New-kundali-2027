@@ -125,9 +125,12 @@ async function verifyBearerUser(
       id?: string;
       email?: string;
       phone?: string;
+      email_confirmed_at?: string | null;
+      confirmed_at?: string | null;
       user_metadata?: Record<string, unknown>;
     };
     if (!data.id || !data.email) return null;
+    if (!data.email_confirmed_at && !data.confirmed_at) return null;
     const meta = data.user_metadata ?? {};
     return {
       id: data.id,
@@ -574,11 +577,31 @@ async function startServer(): Promise<void> {
 
       const tokenData = (await tokenRes.json().catch(() => ({}))) as {
         access_token?: string;
-        user?: { id?: string; email?: string; phone?: string; user_metadata?: Record<string, unknown> };
+        user?: {
+          id?: string;
+          email?: string;
+          phone?: string;
+          email_confirmed_at?: string | null;
+          confirmed_at?: string | null;
+          user_metadata?: Record<string, unknown>;
+        };
       };
 
       if (!tokenData.access_token || !tokenData.user?.id || !tokenData.user?.email) {
         res.status(401).json({ error: 'invalid_credentials' });
+        return;
+      }
+
+      // Enforce verified email before granting a login session
+      if (!tokenData.user.email_confirmed_at && !tokenData.user.confirmed_at) {
+        await fetch(`${cfg.url}/auth/v1/logout`, {
+          method: 'POST',
+          headers: {
+            apikey: cfg.secretKey,
+            Authorization: `Bearer ${tokenData.access_token}`,
+          },
+        }).catch(() => undefined);
+        res.status(403).json({ error: 'email_not_confirmed' });
         return;
       }
 
@@ -639,7 +662,8 @@ async function startServer(): Promise<void> {
         headers: supabaseHeaders(cfg.secretKey),
       });
       if (!dbRes.ok) {
-        res.status(200).json({ profiles: [], savedError: true });
+        console.warn(`[Profiles] Load returned HTTP ${dbRes.status}.`);
+        res.status(200).json({ profiles: [] });
         return;
       }
       const rows = (await dbRes.json()) as Array<{
@@ -667,7 +691,7 @@ async function startServer(): Promise<void> {
         })),
       });
     } catch {
-      res.status(200).json({ profiles: [], savedError: true });
+      res.status(200).json({ profiles: [] });
     }
   });
 
@@ -714,29 +738,83 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const record = {
+      id,
+      user_id: user.id,
+      name,
+      gender,
+      birth_date: date,
+      birth_time: time,
+      city,
+      lat,
+      lon,
+      tz_offset: tzOffset,
+      updated_at: new Date().toISOString(),
+    };
+
     try {
-      const dbRes = await fetch(`${cfg.url}/rest/v1/kundli_profiles`, {
+      // 1. Standard PostgREST upsert on composite primary key (user_id, id)
+      let dbRes = await fetch(`${cfg.url}/rest/v1/kundli_profiles?on_conflict=user_id,id`, {
         method: 'POST',
         headers: supabaseHeaders(cfg.secretKey, {
           Prefer: 'return=minimal,resolution=merge-duplicates',
         }),
-        body: JSON.stringify({
-          id,
-          user_id: user.id,
-          name,
-          gender,
-          birth_date: date,
-          birth_time: time,
-          city,
-          lat,
-          lon,
-          tz_offset: tzOffset,
-          updated_at: new Date().toISOString(),
-        }),
+        body: JSON.stringify(record),
       });
-      res.status(dbRes.ok ? 200 : 502).json({ ok: dbRes.ok });
+
+      if (dbRes.ok) {
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      // 2. If table lacks composite conflict constraint, try plain insert then PATCH on 409
+      const errBody = (await dbRes.json().catch(() => ({}))) as { code?: string };
+      if (dbRes.status === 400 && (errBody.code === '42P10' || errBody.code === 'PGRST100')) {
+        dbRes = await fetch(`${cfg.url}/rest/v1/kundli_profiles`, {
+          method: 'POST',
+          headers: supabaseHeaders(cfg.secretKey, {
+            Prefer: 'return=minimal,resolution=merge-duplicates',
+          }),
+          body: JSON.stringify(record),
+        });
+        if (dbRes.ok) {
+          res.status(200).json({ ok: true });
+          return;
+        }
+      }
+
+      if (dbRes.status === 409) {
+        const q = new URLSearchParams({
+          user_id: `eq.${user.id}`,
+          id: `eq.${id}`,
+        });
+        const patchFields = { ...record };
+        const patchRes = await fetch(`${cfg.url}/rest/v1/kundli_profiles?${q.toString()}`, {
+          method: 'PATCH',
+          headers: supabaseHeaders(cfg.secretKey, { Prefer: 'return=minimal' }),
+          body: JSON.stringify({
+            name: patchFields.name,
+            gender: patchFields.gender,
+            birth_date: patchFields.birth_date,
+            birth_time: patchFields.birth_time,
+            city: patchFields.city,
+            lat: patchFields.lat,
+            lon: patchFields.lon,
+            tz_offset: patchFields.tz_offset,
+            updated_at: patchFields.updated_at,
+          }),
+        });
+        if (patchRes.ok) {
+          res.status(200).json({ ok: true });
+          return;
+        }
+      }
+
+      console.warn(`[Profiles] Save returned HTTP ${dbRes.status}${errBody.code ? ` (${errBody.code})` : ''}.`);
+      res.status(200).json({ ok: false });
     } catch {
-      res.status(502).json({ ok: false });
+      console.warn('[Profiles] Save request failed due to network error.');
+      res.status(200).json({ ok: false });
     }
   });
 
