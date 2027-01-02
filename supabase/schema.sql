@@ -11,12 +11,24 @@ create table if not exists public."User" (
   updated_at timestamptz not null default now()
 );
 
+-- Ensure missing columns exist if the "User" table was created earlier in Table Editor
+alter table public."User" add column if not exists full_name text;
+alter table public."User" add column if not exists mobile_number text;
+alter table public."User" add column if not exists updated_at timestamptz not null default now();
+
 alter table public."User" enable row level security;
 
+drop policy if exists "Users can view their own User row" on public."User";
 create policy "Users can view their own User row"
   on public."User" for select
   using (auth.uid() = id);
 
+drop policy if exists "Users can insert their own User row" on public."User";
+create policy "Users can insert their own User row"
+  on public."User" for insert
+  with check (auth.uid() = id);
+
+drop policy if exists "Users can update their own User row" on public."User";
 create policy "Users can update their own User row"
   on public."User" for update
   using (auth.uid() = id)
@@ -34,20 +46,23 @@ create table if not exists public.user_profiles (
 
 alter table public.user_profiles enable row level security;
 
+drop policy if exists "Users can view their own profile" on public.user_profiles;
 create policy "Users can view their own profile"
   on public.user_profiles for select
   using (auth.uid() = id);
 
+drop policy if exists "Users can insert their own profile" on public.user_profiles;
 create policy "Users can insert their own profile"
   on public.user_profiles for insert
   with check (auth.uid() = id);
 
+drop policy if exists "Users can update their own profile" on public.user_profiles;
 create policy "Users can update their own profile"
   on public.user_profiles for update
   using (auth.uid() = id)
   with check (auth.uid() = id);
 
--- Automatically populate user_profiles when a user signs up (even before email verification)
+-- Automatically populate user_profiles AND "User" when a user signs up (even before email verification)
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -61,13 +76,29 @@ begin
   v_mobile := regexp_replace(coalesce(new.raw_user_meta_data ->> 'mobile_number', ''), '[^0-9+]', '', 'g');
 
   if v_mobile ~ '^\+?[0-9]{10,15}$' then
-    insert into public.user_profiles (id, email, full_name, mobile_number)
-    values (new.id, coalesce(new.email, ''), v_name, v_mobile)
-    on conflict (id) do update
-      set email = excluded.email,
-          full_name = excluded.full_name,
-          mobile_number = excluded.mobile_number,
-          updated_at = now();
+    begin
+      insert into public.user_profiles (id, email, full_name, mobile_number)
+      values (new.id, coalesce(new.email, ''), v_name, v_mobile)
+      on conflict (id) do update
+        set email = excluded.email,
+            full_name = excluded.full_name,
+            mobile_number = excluded.mobile_number,
+            updated_at = now();
+    exception when others then
+      null;
+    end;
+
+    begin
+      insert into public."User" (id, email, full_name, mobile_number)
+      values (new.id, coalesce(new.email, ''), v_name, v_mobile)
+      on conflict (id) do update
+        set email = excluded.email,
+            full_name = excluded.full_name,
+            mobile_number = excluded.mobile_number,
+            updated_at = now();
+    exception when others then
+      null;
+    end;
   end if;
   return new;
 end;
@@ -100,19 +131,23 @@ create index if not exists kundli_profiles_user_updated_idx
 
 alter table public.kundli_profiles enable row level security;
 
+drop policy if exists "Users can view their own saved clients" on public.kundli_profiles;
 create policy "Users can view their own saved clients"
   on public.kundli_profiles for select
   using (auth.uid() = user_id);
 
+drop policy if exists "Users can insert their own saved clients" on public.kundli_profiles;
 create policy "Users can insert their own saved clients"
   on public.kundli_profiles for insert
   with check (auth.uid() = user_id);
 
+drop policy if exists "Users can update their own saved clients" on public.kundli_profiles;
 create policy "Users can update their own saved clients"
   on public.kundli_profiles for update
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+drop policy if exists "Users can delete their own saved clients" on public.kundli_profiles;
 create policy "Users can delete their own saved clients"
   on public.kundli_profiles for delete
   using (auth.uid() = user_id);

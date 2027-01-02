@@ -34,7 +34,7 @@ function mapAuthError(message: string, lang: Lang): string {
       ? 'ईमेल या पासवर्ड गलत है। कृपया दोबारा जाँचें।'
       : 'Incorrect email or password. Please try again.';
   }
-  if (m.includes('email not confirmed')) {
+  if (m.includes('email not confirmed') || m.includes('email_not_confirmed')) {
     return lang === 'hi'
       ? 'कृपया पहले अपने ईमेल पर भेजे गए लिंक से खाता सत्यापित करें।'
       : 'Please verify your email address using the link sent to your inbox.';
@@ -182,14 +182,16 @@ export function AuthModal({
           }),
         });
 
-        const payload = (await res.json().catch(() => ({}))) as {
+        const contentType = res.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+        const payload = (isJson ? await res.json().catch(() => ({})) : {}) as {
           ok?: boolean;
           error?: string;
           accessToken?: string | null;
           user?: { id: string; email: string; fullName: string; mobileNumber: string };
         };
 
-        if (res.ok && payload.ok && payload.user) {
+        if (res.ok && isJson && payload.ok && payload.user) {
           setPassword('');
           setConfirmPassword('');
           setFullName('');
@@ -203,8 +205,9 @@ export function AuthModal({
           return;
         }
 
-        // If backend env key isn't set and client anon key is configured, fall back cleanly
-        if (res.status === 503 && isSupabaseConfigured && supabase) {
+        // If backend route isn't available/configured (e.g., static hosting or missing env) and client key exists, fall back cleanly
+        const shouldFallback = res.status === 503 || res.status === 404 || res.status === 405 || !isJson;
+        if (shouldFallback && isSupabaseConfigured && supabase) {
           const { data, error: signUpErr } = await supabase.auth.signUp({
             email: cleanEmail,
             password,
@@ -263,14 +266,16 @@ export function AuthModal({
           body: JSON.stringify({ email: cleanEmail, password }),
         });
 
-        const payload = (await res.json().catch(() => ({}))) as {
+        const contentType = res.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+        const payload = (isJson ? await res.json().catch(() => ({})) : {}) as {
           ok?: boolean;
           error?: string;
           accessToken?: string;
           user?: { id: string; email: string; fullName: string; mobileNumber: string };
         };
 
-        if (res.ok && payload.ok && payload.user && payload.accessToken) {
+        if (res.ok && isJson && payload.ok && payload.user && payload.accessToken) {
           setPassword('');
           onAuthSuccess?.({
             user: payload.user,
@@ -281,7 +286,8 @@ export function AuthModal({
           return;
         }
 
-        if (res.status === 503 && isSupabaseConfigured && supabase) {
+        const shouldFallback = res.status === 503 || res.status === 404 || res.status === 405 || !isJson;
+        if (shouldFallback && isSupabaseConfigured && supabase) {
           const { data, error: signInErr } = await supabase.auth.signInWithPassword({
             email: cleanEmail,
             password,

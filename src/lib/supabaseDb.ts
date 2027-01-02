@@ -62,6 +62,18 @@ export async function syncUserProfile(
     { onConflict: 'id' }
   );
 
+  // Best-effort sync to public."User" as well when RLS allows
+  await supabase.from('User').upsert(
+    {
+      id: user.id,
+      email: (user.email ?? '').trim().toLowerCase(),
+      full_name: fullName.slice(0, 100),
+      mobile_number: mobileNumber,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
   return { ok: !error };
 }
 

@@ -119,27 +119,146 @@ async function verifyBearerUser(
   }
 }
 
+// Cache PostgREST OpenAPI table property definitions briefly to match real column names exactly
+const tableSchemaCache = new Map<string, { props: Record<string, { type?: string; format?: string }>; expiresAt: number }>();
+
+async function fetchTableProperties(
+  cfg: { url: string; secretKey: string },
+  tableName: string
+): Promise<Record<string, { type?: string; format?: string }> | null> {
+  const cached = tableSchemaCache.get(tableName);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.props;
+  }
+  try {
+    const res = await fetch(`${cfg.url}/rest/v1/`, {
+      method: 'GET',
+      headers: {
+        apikey: cfg.secretKey,
+        Accept: 'application/openapi+json',
+        ...(!cfg.secretKey.startsWith('sb_secret_') && !cfg.secretKey.startsWith('sb_publishable_')
+          ? { Authorization: `Bearer ${cfg.secretKey}` }
+          : {}),
+      },
+    });
+    if (!res.ok) return null;
+    const spec = (await res.json()) as {
+      definitions?: Record<string, { properties?: Record<string, { type?: string; format?: string }> }>;
+    };
+    const def = spec.definitions?.[tableName];
+    if (!def?.properties) return null;
+    tableSchemaCache.set(tableName, { props: def.properties, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return def.properties;
+  } catch {
+    return null;
+  }
+}
+
+function buildRowFromSchema(
+  props: Record<string, { type?: string; format?: string }>,
+  user: VerifiedUser
+): Record<string, string> | null {
+  const row: Record<string, string> = {};
+  const keys = Object.keys(props);
+  const findKeys = (aliases: string[]) =>
+    keys.filter((k) => aliases.includes(k.toLowerCase()));
+
+  const idKeys = findKeys(['id', 'user_id', 'userid', 'uid']);
+  for (const k of idKeys) {
+    const propType = props[k]?.type;
+    // Only set id if the column accepts strings/UUIDs (skip integer/serial auto-increment ids)
+    if (propType === 'string') {
+      row[k] = user.id;
+    }
+  }
+
+  for (const k of findKeys(['email', 'email_id', 'emailid', 'user_email', 'useremail'])) {
+    row[k] = user.email;
+  }
+  for (const k of findKeys(['full_name', 'fullname', 'name', 'user_name', 'username', 'display_name', 'displayname'])) {
+    row[k] = user.fullName;
+  }
+  for (const k of findKeys([
+    'mobile_number',
+    'mobilenumber',
+    'mobile',
+    'mobile_no',
+    'mobileno',
+    'phone',
+    'phone_number',
+    'phonenumber',
+    'phone_no',
+    'phoneno',
+    'contact',
+    'contact_number',
+    'contactnumber',
+    'whatsapp',
+    'whatsapp_number',
+    'whatsappnumber',
+  ])) {
+    row[k] = user.mobileNumber;
+  }
+
+  return Object.keys(row).length > 0 ? row : null;
+}
+
 // Safely save non-secret registration fields to the configured Supabase User table
 async function insertIntoUserTable(
   cfg: { url: string; secretKey: string; userTable: string },
   user: VerifiedUser
-): Promise<boolean> {
+): Promise<{ saved: boolean; mobileSaved: boolean }> {
   const endpoint = `${cfg.url}/rest/v1/${encodeURIComponent(cfg.userTable)}`;
+  const mobileAliasSet = new Set([
+    'mobile_number',
+    'mobilenumber',
+    'mobile',
+    'mobile_no',
+    'mobileno',
+    'phone',
+    'phone_number',
+    'phonenumber',
+    'phone_no',
+    'phoneno',
+    'contact',
+    'contact_number',
+    'contactnumber',
+    'whatsapp',
+    'whatsapp_number',
+    'whatsappnumber',
+  ]);
 
   // Never store plaintext passwords in public profile tables.
-  // Try standard column-name layouts to match existing table schema cleanly.
-  const candidates: Array<Record<string, string>> = [
+  // Prefer exact column discovery via OpenAPI spec so mobile_number/phone/mobile/etc. always match.
+  const candidates: Array<Record<string, string>> = [];
+  const schemaProps = await fetchTableProperties(cfg, cfg.userTable);
+  if (schemaProps) {
+    const schemaRow = buildRowFromSchema(schemaProps, user);
+    if (schemaRow) candidates.push(schemaRow);
+  }
+
+  // Fallback standard column-name layouts when OpenAPI spec is unavailable
+  candidates.push(
     { id: user.id, email: user.email, full_name: user.fullName, mobile_number: user.mobileNumber },
+    { id: user.id, email: user.email, fullName: user.fullName, mobileNumber: user.mobileNumber },
+    { id: user.id, email: user.email, name: user.fullName, mobile_number: user.mobileNumber },
+    { id: user.id, email: user.email, name: user.fullName, mobileNumber: user.mobileNumber },
+    { id: user.id, email: user.email, name: user.fullName, phone_number: user.mobileNumber },
     { id: user.id, email: user.email, name: user.fullName, phone: user.mobileNumber },
     { id: user.id, email: user.email, name: user.fullName, mobile: user.mobileNumber },
+    { id: user.id, email: user.email, name: user.fullName, mobile_no: user.mobileNumber },
     { email: user.email, full_name: user.fullName, mobile_number: user.mobileNumber },
+    { email: user.email, fullName: user.fullName, mobileNumber: user.mobileNumber },
+    { email: user.email, name: user.fullName, mobile_number: user.mobileNumber },
     { email: user.email, name: user.fullName, mobile: user.mobileNumber },
+    { email: user.email, name: user.fullName, mobile_no: user.mobileNumber },
+    { email: user.email, name: user.fullName, phone_number: user.mobileNumber },
     { email: user.email, name: user.fullName, phone: user.mobileNumber },
     { email: user.email, full_name: user.fullName, mobile: user.mobileNumber },
-    { email: user.email, full_name: user.fullName, phone: user.mobileNumber },
-  ];
+    { email: user.email, full_name: user.fullName, phone: user.mobileNumber }
+  );
 
   for (const row of candidates) {
+    const hasMobileKey = Object.keys(row).some((k) => mobileAliasSet.has(k.toLowerCase()));
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -148,20 +267,40 @@ async function insertIntoUserTable(
         }),
         body: JSON.stringify(row),
       });
-      if (res.ok || res.status === 409) {
-        return true;
+      if (res.ok) {
+        if (!hasMobileKey) {
+          console.warn('[Auth] User table row saved, but no mobile/phone column was found in the User table.');
+        }
+        return { saved: true, mobileSaved: hasMobileKey };
+      }
+      if (res.status === 409) {
+        // Row already exists: PATCH existing record by email so mobile & name are updated
+        const emailKey = Object.keys(row).find((k) => k.toLowerCase().includes('email')) || 'email';
+        const patchPayload = { ...row };
+        delete patchPayload.id;
+        delete patchPayload[emailKey];
+        const patchRes = await fetch(
+          `${endpoint}?${encodeURIComponent(emailKey)}=eq.${encodeURIComponent(user.email)}`,
+          {
+            method: 'PATCH',
+            headers: supabaseHeaders(cfg.secretKey, { Prefer: 'return=minimal' }),
+            body: JSON.stringify(patchPayload),
+          }
+        ).catch(() => null);
+        return { saved: Boolean(patchRes?.ok ?? true), mobileSaved: Boolean(patchRes?.ok && hasMobileKey) };
       }
       const errBody = (await res.json().catch(() => ({}))) as { code?: string };
       // Continue trying next candidate only on missing-column schema mismatch
       if (errBody.code !== 'PGRST204' && errBody.code !== '42703') {
         console.warn(`[Auth] User table insert returned HTTP ${res.status}${errBody.code ? ` (${errBody.code})` : ''}.`);
-        return false;
+        return { saved: false, mobileSaved: false };
       }
     } catch {
-      return false;
+      return { saved: false, mobileSaved: false };
     }
   }
-  return false;
+  console.warn('[Auth] Could not match column names in User table to save registration row.');
+  return { saved: false, mobileSaved: false };
 }
 
 async function startServer(): Promise<void> {
@@ -269,7 +408,7 @@ async function startServer(): Promise<void> {
       };
 
       // 2. Save user profile row into public."User" table (no plaintext password)
-      const savedToTable = await insertIntoUserTable(cfg, verifiedUser);
+      const tableResult = await insertIntoUserTable(cfg, verifiedUser);
 
       // Best-effort sync into public.user_profiles if present
       await fetch(`${cfg.url}/rest/v1/user_profiles`, {
@@ -301,9 +440,14 @@ async function startServer(): Promise<void> {
         }
       }
 
+      if (tokenRes && !tokenRes.ok) {
+        console.warn(`[Auth] Post-register token request returned HTTP ${tokenRes.status}.`);
+      }
+
       res.status(201).json({
         ok: true,
-        savedToUserTable: savedToTable,
+        savedToUserTable: tableResult.saved,
+        mobileSaved: tableResult.mobileSaved,
         accessToken,
         user: verifiedUser,
       });
@@ -343,6 +487,21 @@ async function startServer(): Promise<void> {
       });
 
       if (!tokenRes.ok) {
+        const errData = (await tokenRes.json().catch(() => ({}))) as {
+          error_code?: string;
+          msg?: string;
+          error_description?: string;
+        };
+        const errText = `${errData.error_code ?? ''} ${errData.msg ?? ''} ${errData.error_description ?? ''}`.toLowerCase();
+        if (errText.includes('email not confirmed') || errText.includes('email_not_confirmed')) {
+          res.status(401).json({ error: 'email_not_confirmed' });
+          return;
+        }
+        if (tokenRes.status >= 500 || errText.includes('invalid api key') || errText.includes('no api key')) {
+          console.warn(`[Auth] Supabase login returned HTTP ${tokenRes.status}${errData.error_code ? ` (${errData.error_code})` : ''}.`);
+          res.status(502).json({ error: 'service_unavailable' });
+          return;
+        }
         res.status(401).json({ error: 'invalid_credentials' });
         return;
       }
