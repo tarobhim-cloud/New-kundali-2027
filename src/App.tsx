@@ -16,6 +16,21 @@ import { CelestialBackground } from './components/CelestialBackground';
 import { VarshphalHome } from './components/VarshphalHome';
 import { VarshphalView } from './components/VarshphalView';
 import { AuthModal, type AuthMode } from './components/AuthModal';
+import {
+  PolicyPages,
+  CONTACT_EMAIL,
+  CONTACT_PHONE,
+  CONTACT_PHONE_INTL,
+  type PolicyPageId,
+} from './components/PolicyPages';
+
+const POLICY_IDS: PolicyPageId[] = ['privacy', 'terms', 'disclaimer', 'contact'];
+
+function readPolicyFromHash(): PolicyPageId | null {
+  if (typeof window === 'undefined') return null;
+  const h = window.location.hash.replace(/^#\/?/, '').toLowerCase() as PolicyPageId;
+  return POLICY_IDS.includes(h) ? h : null;
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -41,6 +56,25 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [activePolicy, setActivePolicy] = useState<PolicyPageId | null>(() => readPolicyFromHash());
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActivePolicy(readPolicyFromHash());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const openPolicy = (next: PolicyPageId | null) => {
+    setActivePolicy(next);
+    if (next) {
+      window.history.replaceState(null, '', `#${next}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  };
 
   useEffect(() => {
     if (!supabase) {
@@ -183,13 +217,16 @@ export default function App() {
         )}
       </div>
 
-      <div className="app-shell relative min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+      <div className="app-shell relative flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
         <CelestialBackground />
 
         <header className="sticky top-0 z-40 border-b border-[var(--line)] bg-[var(--bg)]/75 backdrop-blur-md">
           <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-6 px-4 sm:px-6">
             <button
-              onClick={() => setActivePerson(null)}
+              onClick={() => {
+                openPolicy(null);
+                setActivePerson(null);
+              }}
               className="whitespace-nowrap shrink-0 font-display text-[18px] font-bold tracking-tight text-[var(--ink)] cursor-pointer"
             >
               {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}
@@ -248,8 +285,15 @@ export default function App() {
           </div>
         </header>
 
-        <main className="relative z-10 mx-auto max-w-[1200px] px-4 sm:px-6 py-6 sm:py-8">
-          {authLoading ? (
+        <main className="relative z-10 mx-auto w-full flex-1 max-w-[1200px] px-4 sm:px-6 py-6 sm:py-8">
+          {activePolicy ? (
+            <PolicyPages
+              page={activePolicy}
+              lang={lang}
+              onSelectPage={(p) => openPolicy(p)}
+              onBack={() => openPolicy(null)}
+            />
+          ) : authLoading ? (
             <div className="mx-auto mt-16 flex max-w-md flex-col items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-10 text-center shadow-2xl backdrop-blur-md">
               <Loader2 className="h-7 w-7 animate-spin text-[var(--gold)]" />
               <p className="m-0 mt-3 text-[14px] text-[var(--muted)]">
@@ -357,6 +401,62 @@ export default function App() {
             </div>
           )}
         </main>
+
+        <footer className="relative z-10 mt-auto border-t border-[var(--line)] bg-[var(--bg)]/75 backdrop-blur-md">
+          <div className="mx-auto flex max-w-[1200px] flex-col items-center justify-between gap-3 px-4 py-5 text-center sm:flex-row sm:px-6 sm:text-left">
+            <nav
+              aria-label={t('Legal & Contact Links', 'कानूनी एवं संपर्क लिंक')}
+              className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[12.5px] font-medium text-[var(--muted)]"
+            >
+              <button
+                type="button"
+                onClick={() => openPolicy('privacy')}
+                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'privacy' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
+              >
+                {t('Privacy Policy', 'गोपनीयता नीति')}
+              </button>
+              <button
+                type="button"
+                onClick={() => openPolicy('terms')}
+                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'terms' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
+              >
+                {t('Terms & Conditions', 'नियम एवं शर्तें')}
+              </button>
+              <button
+                type="button"
+                onClick={() => openPolicy('disclaimer')}
+                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'disclaimer' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
+              >
+                {t('Disclaimer', 'ज्योतिष डिस्क्लेमर')}
+              </button>
+              <button
+                type="button"
+                onClick={() => openPolicy('contact')}
+                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'contact' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
+              >
+                {t('Contact Us', 'संपर्क करें')}
+              </button>
+            </nav>
+
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[12px] text-[var(--muted)]">
+              <a
+                href={`tel:+91${CONTACT_PHONE}`}
+                className="font-mono-num hover:text-[var(--gold-ink)] transition-colors"
+              >
+                {CONTACT_PHONE_INTL}
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href={`mailto:${CONTACT_EMAIL}`}
+                className="hover:text-[var(--gold-ink)] transition-colors"
+              >
+                {CONTACT_EMAIL}
+              </a>
+              <span aria-hidden="true">·</span>
+              <span>© {FIXED_YEAR} {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}</span>
+            </div>
+          </div>
+        </footer>
       </div>
 
       <AuthModal
