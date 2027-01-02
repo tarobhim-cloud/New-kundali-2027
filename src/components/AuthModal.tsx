@@ -196,12 +196,15 @@ export function AuthModal({
           setConfirmPassword('');
           setFullName('');
           setMobileNumber('');
-          onAuthSuccess?.({
-            user: payload.user,
-            accessToken: payload.accessToken ?? null,
-            source: 'server',
-          });
-          onClose();
+          setEmail(cleanEmail);
+          setError(null);
+          setMode('login');
+          setNotice(
+            t(
+              'Account created successfully! Please verify your email if a confirmation link was sent, then sign in below.',
+              'खाता सफलतापूर्वक बन गया है! कृपया अपने ईमेल इनबॉक्स में वेरिफिकेशन संदेश जाँचें और अब नीचे लॉग इन करें।'
+            )
+          );
           return;
         }
 
@@ -236,30 +239,22 @@ export function AuthModal({
           setConfirmPassword('');
           setFullName('');
           setMobileNumber('');
+          setEmail(cleanEmail);
           if (data.session && data.user) {
             await syncUserProfile(data.user, {
               fullName: cleanName,
               mobileNumber: cleanMobile,
             });
-            onAuthSuccess?.({
-              user: {
-                id: data.user.id,
-                email: data.user.email ?? cleanEmail,
-                fullName: cleanName,
-                mobileNumber: cleanMobile,
-              },
-              accessToken: data.session.access_token,
-              source: 'client',
-            });
-            onClose();
-          } else {
-            setNotice(
-              t(
-                'Account created. Please check your email inbox to confirm your account before signing in.',
-                'खाता बन गया है। लॉग इन करने से पहले कृपया अपने ईमेल में भेजे गए लिंक से पुष्टि करें।'
-              )
-            );
+            await supabase.auth.signOut().catch(() => undefined);
           }
+          setError(null);
+          setMode('login');
+          setNotice(
+            t(
+              'Account created successfully! Please check your email inbox to verify your account, then sign in here.',
+              'खाता सफलतापूर्वक बन गया है! कृपया अपने ईमेल इनबॉक्स में भेजे गए वेरिफिकेशन लिंक से पुष्टि करें, फिर यहाँ लॉग इन करें।'
+            )
+          );
           return;
         }
 
