@@ -13,6 +13,7 @@ import {
   type UserProfileRecord,
 } from './lib/supabaseDb';
 import { CelestialBackground } from './components/CelestialBackground';
+import { LandingShowcase } from './components/LandingShowcase';
 import { VarshphalHome } from './components/VarshphalHome';
 import { VarshphalView } from './components/VarshphalView';
 import { AuthModal, type AuthMode, type AuthSessionPayload } from './components/AuthModal';
@@ -56,7 +57,6 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('login');
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [activePolicy, setActivePolicy] = useState<PolicyPageId | null>(() => readPolicyFromHash());
 
   useEffect(() => {
@@ -199,7 +199,6 @@ export default function App() {
     setServerToken(null);
     setProfiles([]);
     setActivePerson(null);
-    setSyncNotice(null);
   };
 
   const chart = useMemo(() => {
@@ -266,12 +265,8 @@ export default function App() {
       }
     }
     if (!saved && user) {
-      const result = await saveKundliProfile(user.id, next);
-      saved = result.ok;
+      await saveKundliProfile(user.id, next);
     }
-
-    // Never show noisy technical save errors to users while they view their generated report
-    setSyncNotice(null);
   };
 
   const handleDeleteProfile = async (id: string) => {
@@ -289,6 +284,75 @@ export default function App() {
 
   const t = (en: string, hi: string) => (lang === 'hi' ? hi : en);
 
+  const scrollToSection = (id: string) => {
+    openPolicy(null);
+    setActivePerson(null);
+    requestAnimationFrame(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+    });
+  };
+
+  const formGateOrWorkspace = authLoading ? (
+    <div className="mx-auto flex max-w-md flex-col items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface-solid)] p-10 text-center shadow-lg">
+      <Loader2 className="h-7 w-7 animate-spin text-[#f5821f]" />
+      <p className="m-0 mt-3 text-[14px] text-[var(--muted)]">
+        {t('Checking your session...', 'आपका लॉग इन सेशन जाँचा जा रहा है...')}
+      </p>
+    </div>
+  ) : !isAuthenticated ? (
+    <div className="mx-auto max-w-2xl rounded-2xl border border-[var(--line)] bg-[var(--surface-solid)] p-8 sm:p-10 text-center shadow-xl">
+      <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--gold-soft)] text-[#f5821f]">
+        <Lock className="h-6 w-6" />
+      </div>
+      <h2 className="m-0 font-display text-[24px] sm:text-[28px] font-bold text-[var(--ink)]">
+        {t('Login Required for Kundli & Varshphal Form', 'कुंडली एवं वर्षफल फॉर्म खोलने के लिए लॉग इन आवश्यक है')}
+      </h2>
+      <p className="m-0 mx-auto mt-3 max-w-[520px] text-[14.5px] leading-relaxed text-[var(--muted)]">
+        {t(
+          'Please sign in or create an account to generate your personalized 2027 Varshphal report and save client records securely.',
+          '2027 वर्ष फल एवं कुंडली रिपोर्ट बनाने और अपना क्लाइंट डेटा सुरक्षित रूप से सेव करने के लिए कृपया लॉग इन या नया खाता बनाएँ।'
+        )}
+      </p>
+      <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:justify-center">
+        <button
+          type="button"
+          onClick={() => {
+            setAuthMode('login');
+            setAuthModalOpen(true);
+          }}
+          className="inline-flex items-center justify-center gap-2 rounded-full bg-[#f5821f] px-7 py-3 text-[14px] font-bold text-white shadow-md hover:bg-[#ff9436] transition-colors cursor-pointer"
+        >
+          <LogIn className="h-4 w-4" />
+          {t('Sign In', 'लॉग इन करें')}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAuthMode('signup');
+            setAuthModalOpen(true);
+          }}
+          className="inline-flex items-center justify-center gap-2 rounded-full border border-[var(--line)] bg-[var(--panel)] px-7 py-3 text-[14px] font-bold text-[var(--ink)] hover:border-[#f5821f] transition-colors cursor-pointer"
+        >
+          <UserPlus className="h-4 w-4 text-[#f5821f]" />
+          {t('Create Account', 'नया खाता बनाएँ')}
+        </button>
+      </div>
+    </div>
+  ) : (
+    <VarshphalHome
+      lang={lang}
+      chartStyle={chartStyle}
+      setChartStyle={setChartStyle}
+      savedProfiles={profiles}
+      onGenerate={handleGenerate}
+      onSelectSaved={(p) => {
+        setActivePerson(p);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }}
+      onDeleteSaved={handleDeleteProfile}
+    />
+  );
+
   return (
     <>
       <div className="print-blocked-msg">
@@ -301,35 +365,72 @@ export default function App() {
       <div className="app-shell relative flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
         <CelestialBackground />
 
-        <header className="sticky top-0 z-40 border-b border-[var(--line)] bg-[var(--bg)]/75 backdrop-blur-md">
-          <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-6 px-4 sm:px-6">
+        {/* Signature Saffron Orange Top Bar */}
+        <header className="sticky top-0 z-40 bg-[#f27b13] text-white shadow-md">
+          <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 px-4 sm:px-6">
             <button
+              type="button"
               onClick={() => {
                 openPolicy(null);
                 setActivePerson(null);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className="whitespace-nowrap shrink-0 font-display text-[18px] font-bold tracking-tight text-[var(--ink)] cursor-pointer"
+              className="whitespace-nowrap shrink-0 font-display text-[19px] font-bold tracking-tight text-white cursor-pointer"
             >
               {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}
             </button>
+
+            <nav
+              aria-label={t('Primary navigation', 'मुख्य नेविगेशन')}
+              className="hidden md:flex items-center gap-6 text-[13.5px] font-semibold text-white/95"
+            >
+              <button
+                type="button"
+                onClick={() => scrollToSection('home-section')}
+                className="whitespace-nowrap shrink-0 hover:underline underline-offset-4 cursor-pointer"
+              >
+                {t('Home', 'होम')}
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('zodiac-section')}
+                className="whitespace-nowrap shrink-0 hover:underline underline-offset-4 cursor-pointer"
+              >
+                {t('Horoscope', 'राशिफल')}
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('services-section')}
+                className="whitespace-nowrap shrink-0 hover:underline underline-offset-4 cursor-pointer"
+              >
+                {t('Services', 'सेवाएँ')}
+              </button>
+              <button
+                type="button"
+                onClick={() => openPolicy('contact')}
+                className="whitespace-nowrap shrink-0 hover:underline underline-offset-4 cursor-pointer"
+              >
+                {t('Contact', 'संपर्क')}
+              </button>
+            </nav>
 
             <div className="flex items-center gap-2 shrink-0">
               {isAuthenticated ? (
                 <div className="flex items-center gap-1.5">
                   <span
-                    className="hidden sm:inline-flex items-center gap-1.5 max-w-[190px] truncate rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink)]"
+                    className="hidden sm:inline-flex items-center gap-1.5 max-w-[160px] truncate rounded-full bg-white/15 px-3 py-1.5 text-[12px] font-semibold text-white"
                     title={activeUserEmail ?? undefined}
                   >
-                    <UserIcon className="h-3.5 w-3.5 shrink-0 text-[var(--gold)]" />
+                    <UserIcon className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{userProfile?.fullName || activeUserEmail}</span>
                   </span>
                   <button
                     type="button"
                     onClick={handleSignOut}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-bold text-[#0a1b28] hover:bg-white/90 transition-colors cursor-pointer"
                     aria-label={t('Sign out', 'लॉग आउट')}
                   >
-                    <LogOut className="h-3.5 w-3.5 text-[var(--muted)]" />
+                    <LogOut className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">{t('Logout', 'लॉग आउट')}</span>
                   </button>
                 </div>
@@ -340,202 +441,212 @@ export default function App() {
                     setAuthMode('login');
                     setAuthModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--gold)]/50 bg-[var(--brand)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-95 transition-opacity cursor-pointer"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full bg-white px-4 py-1.5 text-[12.5px] font-bold text-[#0a1b28] hover:bg-white/90 transition-colors cursor-pointer"
                   aria-label={t('Sign in', 'लॉग इन')}
                 >
                   <LogIn className="h-3.5 w-3.5" />
                   {t('Login', 'लॉग इन')}
                 </button>
               )}
+
               <button
+                type="button"
                 onClick={() => setLang(lang === 'hi' ? 'en' : 'hi')}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-semibold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full bg-white/15 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-white/25 transition-colors cursor-pointer"
                 aria-label={t('Switch language', 'भाषा बदलें')}
               >
-                <Globe className="h-3.5 w-3.5 text-[var(--muted)]" />
-                {lang === 'hi' ? 'EN' : 'हिन्दी'}
+                <Globe className="h-3.5 w-3.5" />
+                {lang === 'hi' ? 'EN' : 'हिं'}
               </button>
+
               <button
+                type="button"
                 onClick={() => setDark(!dark)}
-                className="inline-flex items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 transition-colors cursor-pointer"
                 aria-label={dark ? t('Light mode', 'लाइट मोड') : t('Dark mode', 'डार्क मोड')}
               >
-                {dark ? <Sun className="h-4 w-4 text-[var(--gold)]" /> : <Moon className="h-4 w-4 text-[var(--muted)]" />}
+                {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
             </div>
           </div>
         </header>
 
-        <main className="relative z-10 mx-auto w-full flex-1 max-w-[1200px] px-4 sm:px-6 py-6 sm:py-8">
+        <main className="relative z-10 flex-1 w-full">
           {activePolicy ? (
-            <PolicyPages
-              page={activePolicy}
-              lang={lang}
-              onSelectPage={(p) => openPolicy(p)}
-              onBack={() => openPolicy(null)}
-            />
-          ) : authLoading ? (
-            <div className="mx-auto mt-16 flex max-w-md flex-col items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-10 text-center shadow-2xl backdrop-blur-md">
-              <Loader2 className="h-7 w-7 animate-spin text-[var(--gold)]" />
-              <p className="m-0 mt-3 text-[14px] text-[var(--muted)]">
-                {t('Checking your session...', 'आपका लॉग इन सेशन जाँचा जा रहा है...')}
-              </p>
-            </div>
-          ) : !isAuthenticated ? (
-            <section className="mx-auto mt-6 max-w-xl text-center">
-              <h1 className="m-0 font-display text-[34px] sm:text-[42px] font-bold tracking-tight text-[var(--ink)]">
-                {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}
-              </h1>
-              <div className="mt-6 rounded-2xl border border-[var(--gold)]/35 bg-[var(--surface)] p-7 sm:p-9 shadow-2xl backdrop-blur-md">
-                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--gold)]/40 bg-[var(--gold-soft)]">
-                  <Lock className="h-6 w-6 text-[var(--gold-ink)]" />
-                </div>
-                <h2 className="m-0 font-display text-[22px] font-bold text-[var(--ink)]">
-                  {t('Login Required to Continue', 'फॉर्म खोलने के लिए लॉग इन आवश्यक है')}
-                </h2>
-                <p className="m-0 mt-2.5 text-[14px] leading-relaxed text-[var(--muted)]">
-                  {t(
-                    'Please sign in or create an account to access the 2027 Varshphal & Kundli form and securely save your client records.',
-                    '2027 वर्ष फल एवं कुंडली फॉर्म का उपयोग करने और अपना क्लाइंट डेटा सुरक्षित रूप से सेव करने के लिए कृपया लॉग इन या नया खाता बनाएँ।'
-                  )}
-                </p>
-
-                <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('login');
-                      setAuthModalOpen(true);
-                    }}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand)] px-6 py-3 text-[14px] font-bold text-white shadow-lg hover:opacity-95 transition-opacity cursor-pointer"
-                  >
-                    <LogIn className="h-4 w-4" />
-                    {t('Sign In', 'लॉग इन करें')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('signup');
-                      setAuthModalOpen(true);
-                    }}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--gold)]/50 bg-[var(--panel)] px-6 py-3 text-[14px] font-bold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
-                  >
-                    <UserPlus className="h-4 w-4 text-[var(--gold)]" />
-                    {t('Create Account', 'नया खाता बनाएँ')}
-                  </button>
-                </div>
-              </div>
-            </section>
-          ) : !activePerson || !chart ? (
-            <>
-              {syncNotice && (
-                <div className="mb-4 rounded-xl border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-4 py-2.5 text-[12.5px] text-[var(--ink)]">
-                  {syncNotice}
-                </div>
-              )}
-              <VarshphalHome
+            <div className="mx-auto max-w-[1140px] px-4 py-8 sm:px-6">
+              <PolicyPages
+                page={activePolicy}
                 lang={lang}
-                chartStyle={chartStyle}
-                setChartStyle={setChartStyle}
-                savedProfiles={profiles}
-                onGenerate={handleGenerate}
-                onSelectSaved={(p) => {
-                  setActivePerson(p);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                onDeleteSaved={handleDeleteProfile}
+                onSelectPage={(p) => openPolicy(p)}
+                onBack={() => openPolicy(null)}
               />
-            </>
+            </div>
+          ) : activePerson && chart && isAuthenticated ? (
+            <div className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 sm:py-8">
+              <div
+                className="rounded-2xl border border-[var(--line)] bg-[var(--surface-solid)] p-5 sm:p-8 shadow-2xl select-none"
+                onContextMenu={(e) => e.preventDefault()}
+              >
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] pb-4">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px]">
+                    <span className="font-display text-[18px] font-bold text-[var(--ink)]">{activePerson.name}</span>
+                    <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+                    <span className="font-mono-num text-[var(--muted)]">{activePerson.date}</span>
+                    <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+                    <span className="font-mono-num text-[var(--muted)]">{activePerson.time}</span>
+                    <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+                    <span className="text-[var(--muted)]">{activePerson.city}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActivePerson(null)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full border border-[var(--line)] bg-[var(--panel)] px-4 py-1.5 text-[13px] font-semibold text-[var(--ink)] hover:border-[#f5821f] transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    {t('New Client', 'नया क्लाइंट')}
+                  </button>
+                </div>
+
+                <VarshphalView
+                  chart={chart}
+                  person={activePerson}
+                  lang={lang}
+                  chartStyle={chartStyle}
+                  setChartStyle={setChartStyle}
+                  year={FIXED_YEAR}
+                />
+              </div>
+            </div>
           ) : (
-            <div
-              className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 sm:p-8 shadow-2xl backdrop-blur-md select-none"
-              onContextMenu={(e) => e.preventDefault()}
-            >
-              <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] pb-4">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px]">
-                  <span className="font-display text-[18px] font-bold text-[var(--ink)]">{activePerson.name}</span>
-                  <span className="text-[var(--muted)]" aria-hidden="true">·</span>
-                  <span className="font-mono-num text-[var(--muted)]">{activePerson.date}</span>
-                  <span className="text-[var(--muted)]" aria-hidden="true">·</span>
-                  <span className="font-mono-num text-[var(--muted)]">{activePerson.time}</span>
-                  <span className="text-[var(--muted)]" aria-hidden="true">·</span>
-                  <span className="text-[var(--muted)]">{activePerson.city}</span>
-                </div>
-
-                <button
-                  onClick={() => setActivePerson(null)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--line)] bg-[var(--panel)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--ink)] hover:border-[var(--gold)] transition-colors cursor-pointer"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  {t('New Client', 'नया क्लाइंट')}
-                </button>
-              </div>
-
-              <VarshphalView
-                chart={chart}
-                person={activePerson}
-                lang={lang}
-                chartStyle={chartStyle}
-                setChartStyle={setChartStyle}
-                year={FIXED_YEAR}
-              />
-            </div>
+            <LandingShowcase
+              lang={lang}
+              isAuthenticated={isAuthenticated}
+              onOpenLogin={() => {
+                setAuthMode('login');
+                setAuthModalOpen(true);
+              }}
+              onOpenSignup={() => {
+                setAuthMode('signup');
+                setAuthModalOpen(true);
+              }}
+              onOpenContact={() => openPolicy('contact')}
+              onScrollToForm={() => {
+                if (!isAuthenticated) {
+                  document.getElementById('varshphal-form')?.scrollIntoView({ behavior: 'smooth' });
+                } else {
+                  document.getElementById('varshphal-form')?.scrollIntoView({ behavior: 'smooth' });
+                }
+              }}
+              formSlot={formGateOrWorkspace}
+            />
           )}
         </main>
 
-        <footer className="relative z-10 mt-auto border-t border-[var(--line)] bg-[var(--bg)]/75 backdrop-blur-md">
-          <div className="mx-auto flex max-w-[1200px] flex-col items-center justify-between gap-3 px-4 py-5 text-center sm:flex-row sm:px-6 sm:text-left">
-            <nav
-              aria-label={t('Legal & Contact Links', 'कानूनी एवं संपर्क लिंक')}
-              className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[12.5px] font-medium text-[var(--muted)]"
-            >
-              <button
-                type="button"
-                onClick={() => openPolicy('privacy')}
-                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'privacy' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
-              >
-                {t('Privacy Policy', 'गोपनीयता नीति')}
-              </button>
-              <button
-                type="button"
-                onClick={() => openPolicy('terms')}
-                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'terms' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
-              >
-                {t('Terms & Conditions', 'नियम एवं शर्तें')}
-              </button>
-              <button
-                type="button"
-                onClick={() => openPolicy('disclaimer')}
-                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'disclaimer' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
-              >
-                {t('Disclaimer', 'ज्योतिष डिस्क्लेमर')}
-              </button>
+        {/* Premium Dark Obsidian Footer matching reference */}
+        <footer className="relative z-10 mt-auto bg-[#06090c] text-[#d6e0e7]">
+          <div className="border-b border-[#182732]">
+            <div className="mx-auto flex max-w-[1200px] flex-col items-center justify-between gap-4 px-4 py-7 sm:flex-row sm:px-6">
+              <div>
+                <h3 className="m-0 font-display text-[20px] font-bold text-white">
+                  {t('Need Our Astrology Guidance?', 'क्या आपको ज्योतिष मार्गदर्शन चाहिए?')}
+                </h3>
+                <p className="m-0 mt-1 text-[13px] text-[#8ea5b6]">
+                  {t(
+                    'Speak directly for Varshphal 2027, remedies, and personalized consultation.',
+                    'वर्षफल 2027, उपाय और व्यक्तिगत परामर्श के लिए सीधे संपर्क करें।'
+                  )}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => openPolicy('contact')}
-                className={`hover:text-[var(--gold-ink)] transition-colors cursor-pointer ${activePolicy === 'contact' ? 'text-[var(--gold-ink)] font-semibold' : ''}`}
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[#f5821f] px-7 py-2.5 text-[13.5px] font-bold text-white shadow-md transition-colors hover:bg-[#ff9436] cursor-pointer"
               >
                 {t('Contact Us', 'संपर्क करें')}
               </button>
-            </nav>
+            </div>
+          </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[12px] text-[var(--muted)]">
+          <div className="mx-auto grid max-w-[1200px] gap-8 px-4 py-10 sm:grid-cols-2 lg:grid-cols-4 sm:px-6">
+            <div>
+              <div className="font-display text-[19px] font-bold text-[#f5821f]">
+                {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}
+              </div>
+              <p className="m-0 mt-2.5 text-[12.5px] leading-relaxed text-[#8ea5b6]">
+                {t(
+                  'Authentic Tajik Varshphal & monthly planetary transit insights for 2027.',
+                  'वर्ष 2027 के लिए ताजिक वर्षफल एवं मासिक ग्रह गोचर विश्लेषण।'
+                )}
+              </p>
+            </div>
+
+            <div>
+              <div className="text-[12.5px] font-bold text-white">
+                {t('Want to talk to us?', 'फ़ोन पर बात करें')}
+              </div>
               <a
                 href={`tel:+91${CONTACT_PHONE}`}
-                className="font-mono-num hover:text-[var(--gold-ink)] transition-colors"
+                className="mt-2 inline-block font-mono-num text-[14px] font-semibold text-[#f5821f] hover:underline"
               >
                 {CONTACT_PHONE_INTL}
               </a>
-              <span aria-hidden="true">·</span>
+            </div>
+
+            <div>
+              <div className="text-[12.5px] font-bold text-white">
+                {t('Want to write to us?', 'हमें ईमेल करें')}
+              </div>
               <a
                 href={`mailto:${CONTACT_EMAIL}`}
-                className="hover:text-[var(--gold-ink)] transition-colors"
+                className="mt-2 inline-block text-[13.5px] text-[#f5821f] hover:underline"
               >
                 {CONTACT_EMAIL}
               </a>
-              <span aria-hidden="true">·</span>
-              <span>© {FIXED_YEAR} {t('Complete Varshphal', 'सम्पूर्ण वर्ष फल')}</span>
             </div>
+
+            <div>
+              <div className="text-[12.5px] font-bold text-white">
+                {t('Important Links', 'महत्वपूर्ण लिंक')}
+              </div>
+              <nav
+                aria-label={t('Legal & Contact Links', 'कानूनी एवं संपर्क लिंक')}
+                className="mt-2 flex flex-col gap-1.5 text-[12.5px] text-[#9eb4c4]"
+              >
+                <button
+                  type="button"
+                  onClick={() => openPolicy('privacy')}
+                  className="text-left hover:text-[#f5821f] transition-colors cursor-pointer"
+                >
+                  {t('Privacy Policy', 'गोपनीयता नीति')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPolicy('terms')}
+                  className="text-left hover:text-[#f5821f] transition-colors cursor-pointer"
+                >
+                  {t('Terms & Conditions', 'नियम एवं शर्तें')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPolicy('disclaimer')}
+                  className="text-left hover:text-[#f5821f] transition-colors cursor-pointer"
+                >
+                  {t('Astrology Disclaimer', 'ज्योतिष डिस्क्लेमर')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPolicy('contact')}
+                  className="text-left hover:text-[#f5821f] transition-colors cursor-pointer"
+                >
+                  {t('Contact Us', 'संपर्क करें')}
+                </button>
+              </nav>
+            </div>
+          </div>
+
+          <div className="border-t border-[#182732] py-4 text-center text-[12px] text-[#7c94a5]">
+            © {FIXED_YEAR} {t('Complete Varshphal. All rights reserved.', 'सम्पूर्ण वर्ष फल। सर्वाधिकार सुरक्षित।')}
           </div>
         </footer>
       </div>
