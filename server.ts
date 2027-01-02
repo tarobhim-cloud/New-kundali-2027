@@ -62,6 +62,26 @@ function normalizeMobile(raw: string): string {
   return cleaned.replace(/\D/g, '');
 }
 
+// Convert a validated mobile number into E.164 format for Supabase Auth `auth.users.phone`
+function toE164Phone(normalized: string): string {
+  if (normalized.startsWith('+')) return normalized;
+  if (normalized.length === 10 && /^[6-9]/.test(normalized)) {
+    return `+91${normalized}`;
+  }
+  return `+${normalized}`;
+}
+
+function extractMobileFromUser(
+  meta: Record<string, unknown>,
+  authPhone?: string
+): string {
+  const candidates = [meta.mobile_number, meta.phone, meta.phone_number, meta.mobile, authPhone];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  return '';
+}
+
 // Simple in-memory rate limiter for auth endpoints
 const authHits = new Map<string, { count: number; resetAt: number }>();
 function checkRateLimit(key: string, maxRequests = 25, windowMs = 15 * 60 * 1000): boolean {
@@ -104,6 +124,7 @@ async function verifyBearerUser(
     const data = (await res.json()) as {
       id?: string;
       email?: string;
+      phone?: string;
       user_metadata?: Record<string, unknown>;
     };
     if (!data.id || !data.email) return null;
@@ -111,8 +132,8 @@ async function verifyBearerUser(
     return {
       id: data.id,
       email: data.email,
-      fullName: typeof meta.full_name === 'string' ? meta.full_name : '',
-      mobileNumber: typeof meta.mobile_number === 'string' ? meta.mobile_number : '',
+      fullName: typeof meta.full_name === 'string' ? meta.full_name : typeof meta.name === 'string' ? meta.name : '',
+      mobileNumber: extractMobileFromUser(meta, data.phone),
     };
   } catch {
     return null;
@@ -202,12 +223,14 @@ function buildRowFromSchema(
   return Object.keys(row).length > 0 ? row : null;
 }
 
-// Safely save non-secret registration fields to the configured Supabase User table
+// Safely save non-secret registration fields to the configured Supabase User/users table
 async function insertIntoUserTable(
   cfg: { url: string; secretKey: string; userTable: string },
-  user: VerifiedUser
+  user: VerifiedUser,
+  overrideTable?: string
 ): Promise<{ saved: boolean; mobileSaved: boolean }> {
-  const endpoint = `${cfg.url}/rest/v1/${encodeURIComponent(cfg.userTable)}`;
+  const targetTable = overrideTable || cfg.userTable;
+  const endpoint = `${cfg.url}/rest/v1/${encodeURIComponent(targetTable)}`;
   const mobileAliasSet = new Set([
     'mobile_number',
     'mobilenumber',
@@ -230,7 +253,7 @@ async function insertIntoUserTable(
   // Never store plaintext passwords in public profile tables.
   // Prefer exact column discovery via OpenAPI spec so mobile_number/phone/mobile/etc. always match.
   const candidates: Array<Record<string, string>> = [];
-  const schemaProps = await fetchTableProperties(cfg, cfg.userTable);
+  const schemaProps = await fetchTableProperties(cfg, targetTable);
   if (schemaProps) {
     const schemaRow = buildRowFromSchema(schemaProps, user);
     if (schemaRow) candidates.push(schemaRow);
@@ -239,6 +262,8 @@ async function insertIntoUserTable(
   // Fallback standard column-name layouts when OpenAPI spec is unavailable
   candidates.push(
     { id: user.id, email: user.email, full_name: user.fullName, mobile_number: user.mobileNumber },
+    { id: user.id, email: user.email, full_name: user.fullName, phone: user.mobileNumber },
+    { id: user.id, email: user.email, full_name: user.fullName, phone_number: user.mobileNumber },
     { id: user.id, email: user.email, fullName: user.fullName, mobileNumber: user.mobileNumber },
     { id: user.id, email: user.email, name: user.fullName, mobile_number: user.mobileNumber },
     { id: user.id, email: user.email, name: user.fullName, mobileNumber: user.mobileNumber },
@@ -269,7 +294,7 @@ async function insertIntoUserTable(
       });
       if (res.ok) {
         if (!hasMobileKey) {
-          console.warn('[Auth] User table row saved, but no mobile/phone column was found in the User table.');
+          console.warn(`[Auth] Table "${targetTable}" row saved, but no mobile/phone column was found.`);
         }
         return { saved: true, mobileSaved: hasMobileKey };
       }
@@ -290,16 +315,22 @@ async function insertIntoUserTable(
         return { saved: Boolean(patchRes?.ok ?? true), mobileSaved: Boolean(patchRes?.ok && hasMobileKey) };
       }
       const errBody = (await res.json().catch(() => ({}))) as { code?: string };
+      // If table "User" doesn't exist, retry with lowercase plural "users" once
+      if ((res.status === 404 || errBody.code === 'PGRST205' || errBody.code === '42P01') && !overrideTable) {
+        if (targetTable !== 'users') {
+          return insertIntoUserTable(cfg, user, 'users');
+        }
+      }
       // Continue trying next candidate only on missing-column schema mismatch
       if (errBody.code !== 'PGRST204' && errBody.code !== '42703') {
-        console.warn(`[Auth] User table insert returned HTTP ${res.status}${errBody.code ? ` (${errBody.code})` : ''}.`);
+        console.warn(`[Auth] Table "${targetTable}" insert returned HTTP ${res.status}${errBody.code ? ` (${errBody.code})` : ''}.`);
         return { saved: false, mobileSaved: false };
       }
     } catch {
       return { saved: false, mobileSaved: false };
     }
   }
-  console.warn('[Auth] Could not match column names in User table to save registration row.');
+  console.warn(`[Auth] Could not match column names in table "${targetTable}" to save registration row.`);
   return { saved: false, mobileSaved: false };
 }
 
@@ -366,28 +397,63 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      // 1. Create account in Supabase Auth (handles secure password hashing internally)
-      const createRes = await fetch(`${cfg.url}/auth/v1/admin/users`, {
+      const e164Phone = toE164Phone(mobileNumber);
+      const userMetadata = {
+        full_name: fullName,
+        name: fullName,
+        mobile_number: e164Phone,
+        phone: e164Phone,
+        phone_number: e164Phone,
+        mobile: e164Phone,
+      };
+
+      // 1. Create account in Supabase Auth with `phone` & `phone_confirm: true` so `auth.users.phone` is populated
+      let createRes = await fetch(`${cfg.url}/auth/v1/admin/users`, {
         method: 'POST',
         headers: supabaseHeaders(cfg.secretKey),
         body: JSON.stringify({
           email,
           password,
+          phone: e164Phone,
           email_confirm: true,
-          user_metadata: {
-            full_name: fullName,
-            mobile_number: mobileNumber,
-          },
+          phone_confirm: true,
+          user_metadata: userMetadata,
         }),
       });
 
-      const createData = (await createRes.json().catch(() => ({}))) as {
+      let createData = (await createRes.json().catch(() => ({}))) as {
         id?: string;
         email?: string;
+        phone?: string;
         msg?: string;
         message?: string;
         error_code?: string;
       };
+
+      // If auth.users.phone fails only because of duplicate phone or phone-provider constraint,
+      // retry without top-level `phone` while still keeping phone inside user_metadata & profile tables.
+      if (!createRes.ok || !createData.id) {
+        const errText = `${createData.msg ?? ''} ${createData.message ?? ''} ${createData.error_code ?? ''}`.toLowerCase();
+        const isPhoneOnlyIssue =
+          errText.includes('phone') &&
+          !errText.includes('email_exists') &&
+          !errText.includes('email already');
+
+        if (isPhoneOnlyIssue) {
+          console.warn(`[Auth] auth.users.phone rejected (${createData.error_code ?? createRes.status}); retrying with metadata phone.`);
+          createRes = await fetch(`${cfg.url}/auth/v1/admin/users`, {
+            method: 'POST',
+            headers: supabaseHeaders(cfg.secretKey),
+            body: JSON.stringify({
+              email,
+              password,
+              email_confirm: true,
+              user_metadata: userMetadata,
+            }),
+          });
+          createData = (await createRes.json().catch(() => ({}))) as typeof createData;
+        }
+      }
 
       if (!createRes.ok || !createData.id) {
         const msg = `${createData.msg ?? ''} ${createData.message ?? ''} ${createData.error_code ?? ''}`.toLowerCase();
@@ -404,10 +470,10 @@ async function startServer(): Promise<void> {
         id: createData.id,
         email,
         fullName,
-        mobileNumber,
+        mobileNumber: e164Phone,
       };
 
-      // 2. Save user profile row into public."User" table (no plaintext password)
+      // 2. Save user profile row into public."User" (or fallback public.users) table (no plaintext password)
       const tableResult = await insertIntoUserTable(cfg, verifiedUser);
 
       // Best-effort sync into public.user_profiles if present
@@ -508,7 +574,7 @@ async function startServer(): Promise<void> {
 
       const tokenData = (await tokenRes.json().catch(() => ({}))) as {
         access_token?: string;
-        user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
+        user?: { id?: string; email?: string; phone?: string; user_metadata?: Record<string, unknown> };
       };
 
       if (!tokenData.access_token || !tokenData.user?.id || !tokenData.user?.email) {
@@ -523,8 +589,8 @@ async function startServer(): Promise<void> {
         user: {
           id: tokenData.user.id,
           email: tokenData.user.email,
-          fullName: typeof meta.full_name === 'string' ? meta.full_name : '',
-          mobileNumber: typeof meta.mobile_number === 'string' ? meta.mobile_number : '',
+          fullName: typeof meta.full_name === 'string' ? meta.full_name : typeof meta.name === 'string' ? meta.name : '',
+          mobileNumber: extractMobileFromUser(meta, tokenData.user.phone),
         },
       });
     } catch {

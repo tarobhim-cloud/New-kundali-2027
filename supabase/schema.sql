@@ -21,18 +21,18 @@ alter table public."User" enable row level security;
 drop policy if exists "Users can view their own User row" on public."User";
 create policy "Users can view their own User row"
   on public."User" for select
-  using (auth.uid() = id);
+  using (auth.uid()::text = id::text);
 
 drop policy if exists "Users can insert their own User row" on public."User";
 create policy "Users can insert their own User row"
   on public."User" for insert
-  with check (auth.uid() = id);
+  with check (auth.uid()::text = id::text);
 
 drop policy if exists "Users can update their own User row" on public."User";
 create policy "Users can update their own User row"
   on public."User" for update
-  using (auth.uid() = id)
-  with check (auth.uid() = id);
+  using (auth.uid()::text = id::text)
+  with check (auth.uid()::text = id::text);
 
 -- 1. User Profiles table (stores full name & mobile number per authenticated user)
 create table if not exists public.user_profiles (
@@ -49,20 +49,20 @@ alter table public.user_profiles enable row level security;
 drop policy if exists "Users can view their own profile" on public.user_profiles;
 create policy "Users can view their own profile"
   on public.user_profiles for select
-  using (auth.uid() = id);
+  using (auth.uid()::text = id::text);
 
 drop policy if exists "Users can insert their own profile" on public.user_profiles;
 create policy "Users can insert their own profile"
   on public.user_profiles for insert
-  with check (auth.uid() = id);
+  with check (auth.uid()::text = id::text);
 
 drop policy if exists "Users can update their own profile" on public.user_profiles;
 create policy "Users can update their own profile"
   on public.user_profiles for update
-  using (auth.uid() = id)
-  with check (auth.uid() = id);
+  using (auth.uid()::text = id::text)
+  with check (auth.uid()::text = id::text);
 
--- Automatically populate user_profiles AND "User" when a user signs up (even before email verification)
+-- Automatically populate user_profiles, "User", and users (if present) when a user signs up
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -70,10 +70,23 @@ security definer set search_path = ''
 as $$
 declare
   v_name text;
+  v_raw_mobile text;
   v_mobile text;
 begin
-  v_name := coalesce(nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''), split_part(new.email, '@', 1));
-  v_mobile := regexp_replace(coalesce(new.raw_user_meta_data ->> 'mobile_number', ''), '[^0-9+]', '', 'g');
+  v_name := coalesce(
+    nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
+    split_part(coalesce(new.email, ''), '@', 1)
+  );
+  v_raw_mobile := coalesce(
+    nullif(trim(new.raw_user_meta_data ->> 'mobile_number'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'phone_number'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'phone'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'mobile'), ''),
+    nullif(trim(new.phone), ''),
+    ''
+  );
+  v_mobile := regexp_replace(v_raw_mobile, '[^0-9+]', '', 'g');
 
   if v_mobile ~ '^\+?[0-9]{10,15}$' then
     begin
@@ -90,6 +103,19 @@ begin
 
     begin
       insert into public."User" (id, email, full_name, mobile_number)
+      values (new.id, coalesce(new.email, ''), v_name, v_mobile)
+      on conflict (id) do update
+        set email = excluded.email,
+            full_name = excluded.full_name,
+            mobile_number = excluded.mobile_number,
+            updated_at = now();
+    exception when others then
+      null;
+    end;
+
+    -- Also sync into lowercase plural public.users if it exists
+    begin
+      insert into public.users (id, email, full_name, mobile_number)
       values (new.id, coalesce(new.email, ''), v_name, v_mobile)
       on conflict (id) do update
         set email = excluded.email,
@@ -134,20 +160,20 @@ alter table public.kundli_profiles enable row level security;
 drop policy if exists "Users can view their own saved clients" on public.kundli_profiles;
 create policy "Users can view their own saved clients"
   on public.kundli_profiles for select
-  using (auth.uid() = user_id);
+  using (auth.uid()::text = user_id::text);
 
 drop policy if exists "Users can insert their own saved clients" on public.kundli_profiles;
 create policy "Users can insert their own saved clients"
   on public.kundli_profiles for insert
-  with check (auth.uid() = user_id);
+  with check (auth.uid()::text = user_id::text);
 
 drop policy if exists "Users can update their own saved clients" on public.kundli_profiles;
 create policy "Users can update their own saved clients"
   on public.kundli_profiles for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  using (auth.uid()::text = user_id::text)
+  with check (auth.uid()::text = user_id::text);
 
 drop policy if exists "Users can delete their own saved clients" on public.kundli_profiles;
 create policy "Users can delete their own saved clients"
   on public.kundli_profiles for delete
-  using (auth.uid() = user_id);
+  using (auth.uid()::text = user_id::text);

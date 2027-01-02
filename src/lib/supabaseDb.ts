@@ -42,21 +42,35 @@ export async function syncUserProfile(
   if (!supabase) return { ok: false };
 
   const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
-  const fullName = (overrides?.fullName ?? (typeof meta.full_name === 'string' ? meta.full_name : '')).trim();
-  const mobileNumber = normalizeMobile(
-    overrides?.mobileNumber ?? (typeof meta.mobile_number === 'string' ? meta.mobile_number : '')
-  );
+  const fullName = (
+    overrides?.fullName ??
+    (typeof meta.full_name === 'string' ? meta.full_name : typeof meta.name === 'string' ? meta.name : '')
+  ).trim();
+  const rawMetaMobile =
+    (typeof meta.mobile_number === 'string' && meta.mobile_number) ||
+    (typeof meta.phone_number === 'string' && meta.phone_number) ||
+    (typeof meta.phone === 'string' && meta.phone) ||
+    (typeof meta.mobile === 'string' && meta.mobile) ||
+    user.phone ||
+    '';
+  const mobileNumber = normalizeMobile(overrides?.mobileNumber ?? rawMetaMobile);
 
   if (fullName.length < 2 || !isValidMobile(mobileNumber)) {
     return { ok: false };
   }
+
+  const e164 = mobileNumber.startsWith('+')
+    ? mobileNumber
+    : mobileNumber.length === 10 && /^[6-9]/.test(mobileNumber)
+    ? `+91${mobileNumber}`
+    : `+${mobileNumber}`;
 
   const { error } = await supabase.from('user_profiles').upsert(
     {
       id: user.id,
       email: (user.email ?? '').trim().toLowerCase(),
       full_name: fullName.slice(0, 100),
-      mobile_number: mobileNumber,
+      mobile_number: e164,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
@@ -68,7 +82,7 @@ export async function syncUserProfile(
       id: user.id,
       email: (user.email ?? '').trim().toLowerCase(),
       full_name: fullName.slice(0, 100),
-      mobile_number: mobileNumber,
+      mobile_number: e164,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
@@ -79,11 +93,22 @@ export async function syncUserProfile(
 
 export async function fetchUserProfile(user: User): Promise<UserProfileRecord> {
   const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const metaMobile =
+    (typeof meta.mobile_number === 'string' && meta.mobile_number.trim()) ||
+    (typeof meta.phone_number === 'string' && meta.phone_number.trim()) ||
+    (typeof meta.phone === 'string' && meta.phone.trim()) ||
+    (typeof meta.mobile === 'string' && meta.mobile.trim()) ||
+    (user.phone?.trim() ?? '');
   const fallback: UserProfileRecord = {
     id: user.id,
     email: user.email ?? '',
-    fullName: typeof meta.full_name === 'string' ? meta.full_name.trim() : '',
-    mobileNumber: typeof meta.mobile_number === 'string' ? meta.mobile_number.trim() : '',
+    fullName:
+      typeof meta.full_name === 'string'
+        ? meta.full_name.trim()
+        : typeof meta.name === 'string'
+        ? meta.name.trim()
+        : '',
+    mobileNumber: metaMobile,
   };
 
   if (!supabase) return fallback;

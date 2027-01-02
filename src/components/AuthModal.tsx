@@ -208,6 +208,11 @@ export function AuthModal({
         // If backend route isn't available/configured (e.g., static hosting or missing env) and client key exists, fall back cleanly
         const shouldFallback = res.status === 503 || res.status === 404 || res.status === 405 || !isJson;
         if (shouldFallback && isSupabaseConfigured && supabase) {
+          const e164 = cleanMobile.startsWith('+')
+            ? cleanMobile
+            : cleanMobile.length === 10 && /^[6-9]/.test(cleanMobile)
+            ? `+91${cleanMobile}`
+            : `+${cleanMobile}`;
           const { data, error: signUpErr } = await supabase.auth.signUp({
             email: cleanEmail,
             password,
@@ -215,7 +220,11 @@ export function AuthModal({
               emailRedirectTo: window.location.origin,
               data: {
                 full_name: cleanName.slice(0, 100),
-                mobile_number: cleanMobile,
+                name: cleanName.slice(0, 100),
+                mobile_number: e164,
+                phone: e164,
+                phone_number: e164,
+                mobile: e164,
               },
             },
           });
@@ -303,8 +312,18 @@ export function AuthModal({
               user: {
                 id: data.user.id,
                 email: data.user.email ?? cleanEmail,
-                fullName: typeof meta.full_name === 'string' ? meta.full_name : '',
-                mobileNumber: typeof meta.mobile_number === 'string' ? meta.mobile_number : '',
+                fullName:
+                  typeof meta.full_name === 'string'
+                    ? meta.full_name
+                    : typeof meta.name === 'string'
+                    ? meta.name
+                    : '',
+                mobileNumber:
+                  typeof meta.mobile_number === 'string'
+                    ? meta.mobile_number
+                    : typeof meta.phone === 'string'
+                    ? meta.phone
+                    : data.user.phone ?? '',
               },
               accessToken: data.session?.access_token ?? null,
               source: 'client',
